@@ -31,18 +31,37 @@ spec:
                 - -c
                 - |
                   set -eo pipefail
-                  wget -qO /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+
+                  # Pinned by checksum: a swapped release asset fails the job
+                  # instead of getting the database. Bump both lines together.
+                  AGE_VERSION=v1.4.0
+                  AGE_SHA256=63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+                  wget -qO /tmp/age.tar.gz "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-amd64.tar.gz"
+                  echo "${AGE_SHA256}  /tmp/age.tar.gz" | sha256sum -c -
                   tar -xzf /tmp/age.tar.gz -C /tmp
                   export PATH="/tmp/age:$PATH"
+
+                  # Only hybrid ML-KEM-768 + X25519 recipients. Dumps sit on R2
+                  # for 30 days, so a classical X25519 key would leave them open
+                  # to record-now, decrypt-later. Backups made before the switch
+                  # still need the old X25519 identity to restore.
+                  case "${AGE_PUBLIC_KEY}" in
+                    age1pq1*) ;;
+                    *) echo "age-public-key is not a post-quantum (age1pq1...) recipient" >&2; exit 1 ;;
+                  esac
 
                   TIMESTAMP=$(date +%Y-%m-%d_%H%M%S)
                   BACKUP_FILE="/scratch/all-databases-${TIMESTAMP}.sql.gz.age"
 
                   echo "Starting backup at ${TIMESTAMP}"
+                  # Written under a temporary name: scratch survives a restart of
+                  # this container, and a half-written dump must not be uploaded.
+                  rm -f /scratch/*.partial
                   pg_dumpall -h postgres.databases.svc.cluster.local -U postgres \
                     | gzip \
                     | age -r "${AGE_PUBLIC_KEY}" \
-                    > "${BACKUP_FILE}"
+                    > "${BACKUP_FILE}.partial"
+                  mv "${BACKUP_FILE}.partial" "${BACKUP_FILE}"
 
                   echo "Dump complete (encrypted)"
                   ls -lh /scratch/
