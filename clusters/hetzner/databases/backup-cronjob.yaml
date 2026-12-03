@@ -45,6 +45,9 @@ spec:
                   # for 30 days, so a classical X25519 key would leave them open
                   # to record-now, decrypt-later. Backups made before the switch
                   # still need the old X25519 identity to restore.
+                  # Trimmed: `age-keygen -y > file` sealed with --from-file keeps
+                  # the trailing newline, and age rejects it as malformed.
+                  AGE_PUBLIC_KEY=$(printf '%s' "${AGE_PUBLIC_KEY}" | tr -d '[:space:]')
                   case "${AGE_PUBLIC_KEY}" in
                     age1pq1*) ;;
                     *) echo "age-public-key is not a post-quantum (age1pq1...) recipient" >&2; exit 1 ;;
