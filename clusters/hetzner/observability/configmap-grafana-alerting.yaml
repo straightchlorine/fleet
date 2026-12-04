@@ -109,3 +109,114 @@ data:
               summary: >-
                 The honeywatch ingestor on {{ $labels.instance }} has not
                 rewritten its metrics file for over 5 minutes.
+
+      # The failure modes of 2026-12-04, when the OCI rke2 control plane was
+      # unusable for 5.5 h and every series we collected stayed green: etcd's WAL
+      # fsync went to >100 ms, its raft loop stopped progressing, and rke2-server
+      # crashlooped ~1,300 times. Baseline fsync p99 is 3.8 ms, so 50 ms is ~13x
+      # headroom and still far below the stall.
+      - orgId: 1
+        name: oci-control-plane
+        folder: Hosts
+        interval: 1m
+        rules:
+          - uid: oci-etcd-wal-fsync
+            title: OCI etcd WAL fsync latency
+            condition: B
+            data:
+              - refId: A
+                relativeTimeRange:
+                  from: 600
+                  to: 0
+                datasourceUid: prometheus
+                model:
+                  refId: A
+                  # Boot-volume stalls recur on this host (~26 in 30 days); this is
+                  # the one that reached etcd and wedged its raft loop.
+                  expr: histogram_quantile(0.99, sum by (le) (rate(etcd_disk_wal_fsync_duration_seconds_bucket{cluster="oci"}[5m])))
+                  instant: true
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  refId: B
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator:
+                        type: gt
+                        params: [0.05]
+            # No series means the agent or the scrape died, which is worse than slow
+            # disk: the 2026-12-04 outage was invisible precisely because we were blind.
+            noDataState: Alerting
+            execErrState: Error
+            for: 5m
+            annotations:
+              summary: >-
+                etcd WAL fsync p99 on the OCI node has been above 50 ms for 5m.
+                Check the boot volume for stalls before it wedges raft.
+
+          - uid: oci-etcd-no-leader
+            title: OCI etcd has no leader
+            condition: B
+            data:
+              - refId: A
+                relativeTimeRange:
+                  from: 300
+                  to: 0
+                datasourceUid: prometheus
+                model:
+                  refId: A
+                  expr: etcd_server_has_leader{cluster="oci"}
+                  instant: true
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  refId: B
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator:
+                        type: lt
+                        params: [1]
+            noDataState: Alerting
+            execErrState: Error
+            for: 2m
+            annotations:
+              summary: >-
+                etcd on the OCI node reports no leader, or stopped reporting at all.
+                A single-member cluster has no peer to force a new election.
+
+          - uid: oci-rke2-server-flapping
+            title: OCI rke2-server.service restarting repeatedly
+            condition: B
+            data:
+              - refId: A
+                relativeTimeRange:
+                  from: 1200
+                  to: 0
+                datasourceUid: prometheus
+                model:
+                  refId: A
+                  # State transitions, not "is down": a crashloop is active most of
+                  # the time, so a sustained-down check cannot see it.
+                  expr: changes(node_systemd_unit_state{cluster="oci",name="rke2-server.service",state="active"}[15m])
+                  instant: true
+              - refId: B
+                datasourceUid: __expr__
+                model:
+                  refId: B
+                  type: threshold
+                  expression: A
+                  conditions:
+                    - evaluator:
+                        type: gt
+                        params: [2]
+            # The systemd collector is new (2026-12-04); silence is not an incident.
+            noDataState: OK
+            execErrState: Error
+            for: 0m
+            annotations:
+              summary: >-
+                rke2-server.service on the OCI node changed state more than twice in
+                15m. On 2026-12-04 it did this ~1,300 times while etcd was wedged.
+

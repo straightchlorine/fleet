@@ -412,3 +412,42 @@ These supersede the 10-14 bullets on ingress, cert-manager and `wke`.
   `wke-tls` issued.
 - CPU: 4 allocatable, requests 3055m (76 percent) with WKE; 1875m of that is the
   control plane, canal and the Woodpecker agent. wke-ml's request is 1000m, limit 2000m.
+
+## 9. Restarting the control plane: three no-ops that look like restarts
+
+Learned on 2026-12-04, during a 5.5 h outage in which etcd's raft loop wedged behind a
+storage stall. `etcd` and the other control-plane components are **static pods**, and
+none of the usual verbs restart them:
+
+| Command | What it actually does |
+|---|---|
+| `kubectl -n kube-system delete pod etcd-arm-instance` | Recreates the **mirror pod** only. Container and process keep running; only the API object's UID changes, which makes it look like it worked. |
+| `systemctl restart rke2-server` | Reloads `/etc/rancher/rke2/config.yaml` (the `rke2.io/node-args` annotation updates) and restarts the supervisor and kubelet, but **not** the containers: containerd shims outlive it, and the static manifest never changes because the pod runs `etcd --config-file=...` while only that file's *contents* differ. |
+
+What does restart etcd, and is therefore the only way to apply an `etcd-arg` change:
+
+```sh
+# graceful - crictl sends SIGTERM and kubelet's restartPolicy Always recreates it
+sudo /var/lib/rancher/rke2/bin/crictl \
+  --runtime-endpoint unix:///run/k3s/containerd/containerd.sock ps --name etcd
+sudo /var/lib/rancher/rke2/bin/crictl \
+  --runtime-endpoint unix:///run/k3s/containerd/containerd.sock stop <CONTAINER_ID>
+
+# or blunt, also SIGTERM
+sudo pkill -x etcd
+
+# or reboot the node
+```
+
+Expect ~10-30 s with no apiserver. Running containers are unaffected, Redis survives
+(so no trending wipe, unlike a reboot). `rke2 crictl` is not a subcommand in v1.35 - use
+the binary with `--runtime-endpoint`.
+
+Do not trust pod timestamps afterwards. `RAFT TERM` from `etcdctl endpoint status -w
+table` increments on every etcd restart and cannot lie; `process_start_time_seconds` and
+`etcd_server_leader_changes_seen_total` from the etcd scrape (section 8) say the same
+thing.
+
+The same trap applies to any future watchdog: one built on `systemctl restart
+rke2-server` or `kubectl delete pod` would silently do nothing.
+

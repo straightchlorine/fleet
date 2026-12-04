@@ -1,8 +1,27 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
+# Must be set here, not only on each file: the generated ConfigMap below takes
+# this namespace, and kustomize only rewires name references between resources
+# in the *same* namespace. Without it, configMapGenerator emits
+# alloy-config-<hash> while the DaemonSet keeps pointing at the bare name.
+namespace: observability
+
 resources:
-  - configmap-alloy.yaml
   - rbac.yaml
   - alloy-daemonset.yaml
   - network-policy.yaml
+
+# Generated rather than listed as a resource: the content hash kustomize appends
+# to the name changes the pod template, which is what makes a config.alloy edit
+# roll the DaemonSet. With a plain ConfigMap the agent keeps running the old
+# config until someone restarts it by hand - which is exactly what happened on
+# 2026-12-04 while deploying the etcd scrape: the ConfigMap synced,
+# `up{job="etcd"}` stayed 0, and only an explicit `rollout restart ds/alloy`
+# picked it up.
+configMapGenerator:
+  - name: alloy-config
+    files:
+      - config.alloy
+
+
