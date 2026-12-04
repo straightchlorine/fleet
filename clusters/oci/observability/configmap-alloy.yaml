@@ -192,8 +192,11 @@ data:
     // at the time - node CPU/memory/disk-space, `up`, and the app's own - stayed
     // green. etcd exposes the fsync histogram that would have shown it.
     //
-    // The agent runs hostNetwork, so 127.0.0.1:2379 is the host's own etcd, and
-    // the host root is already mounted at /host/root for the client certificates.
+    // rke2 runs etcd with `listen-metrics-urls: http://127.0.0.1:2381` (see
+    // /var/lib/rancher/rke2/server/db/etcd/config): a plaintext listener that
+    // exists only for this. The client port 2379 is the gRPC gateway and answers
+    // 415 to a scrape - and going through it would mean handing this pod etcd's
+    // client certificate. The agent is hostNetwork, so 127.0.0.1 reaches either.
     prometheus.relabel "etcd" {
       forward_to = [prometheus.remote_write.fleet.receiver]
 
@@ -206,19 +209,13 @@ data:
 
     prometheus.scrape "etcd" {
       targets = [{
-        "__address__" = "127.0.0.1:2379",
+        "__address__" = "127.0.0.1:2381",
         "cluster"     = "oci",
         "instance"    = sys.env("NODE_NAME"),
       }]
-      scheme          = "https"
+      scheme          = "http"
       scrape_interval = "30s"
       forward_to      = [prometheus.relabel.etcd.receiver]
-
-      tls_config {
-        ca_file   = "/host/root/var/lib/rancher/rke2/server/tls/etcd/server-ca.crt"
-        cert_file = "/host/root/var/lib/rancher/rke2/server/tls/etcd/server-client.crt"
-        key_file  = "/host/root/var/lib/rancher/rke2/server/tls/etcd/server-client.key"
-      }
     }
 
     // --- WKE application metrics -> the Hetzner Prometheus ---
