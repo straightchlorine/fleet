@@ -46,6 +46,17 @@ data:
         expression = "^\\s*$"
       }
     }
+    // --- Kernel messages ---
+    // The other half of a storage stall: blk/nvme/XFS errors and "task blocked
+    // for more than 120 seconds" traces. They carry no _SYSTEMD_UNIT, so the
+    // keep rule above drops them; read them as a separate source instead.
+    loki.source.journal "kernel" {
+      forward_to = [loki.write.fleet.receiver]
+      labels     = { job = "systemd-journal", host = sys.env("NODE_NAME"), cluster = "oci", origin = "kernel" }
+      matches    = "_TRANSPORT=kernel"
+      max_age    = "12h"
+    }
+
     // --- Pod logs: everything the kubelet writes ---
     // Static glob, since the layout is fixed by the kubelet:
     // /var/log/pods/<namespace>_<pod>_<uid>/<container>/<n>.log
@@ -123,9 +134,14 @@ data:
       sysfs_path  = "/host/sys"
       rootfs_path = "/host/root"
 
-      // The systemd collector is left out: it needs the host's D-Bus socket or
-      // /run/systemd, which this pod does not mount.
-      enable_collectors = ["cpu", "diskstats", "filesystem", "loadavg", "meminfo", "netdev", "uname"]
+      // systemd reads the host's systemd runtime; the DaemonSet mounts
+      // /run/systemd read-only for it. rke2-server.service is the unit that
+      // crashlooped ~1,300 times on 2026-12-04 with nothing watching it.
+      enable_collectors = ["cpu", "diskstats", "filesystem", "loadavg", "meminfo", "netdev", "uname", "systemd"]
+
+      systemd {
+        unit_include = "rke2-server\\.service|containerd\\.service|tailscaled\\.service"
+      }
 
       filesystem {
         mount_points_exclude = "^/(dev|proc|sys|host/.+)($|/)"
@@ -167,6 +183,42 @@ data:
       targets         = discovery.relabel.metrics.output
       forward_to      = [prometheus.relabel.host.receiver]
       scrape_interval = "60s"
+    }
+
+    // --- etcd ---
+    // The signal that was missing on 2026-12-04: WAL fsync latency on the boot
+    // volume went from <1 ms to >100 ms, etcd's raft loop stopped making
+    // progress, and the cluster was unusable for 5.5 h. Every series collected
+    // at the time - node CPU/memory/disk-space, `up`, and the app's own - stayed
+    // green. etcd exposes the fsync histogram that would have shown it.
+    //
+    // The agent runs hostNetwork, so 127.0.0.1:2379 is the host's own etcd, and
+    // the host root is already mounted at /host/root for the client certificates.
+    prometheus.relabel "etcd" {
+      forward_to = [prometheus.remote_write.fleet.receiver]
+
+      // The scrape job name would otherwise be prometheus.scrape.etcd.
+      rule {
+        target_label = "job"
+        replacement  = "etcd"
+      }
+    }
+
+    prometheus.scrape "etcd" {
+      targets = [{
+        "__address__" = "127.0.0.1:2379",
+        "cluster"     = "oci",
+        "instance"    = sys.env("NODE_NAME"),
+      }]
+      scheme          = "https"
+      scrape_interval = "30s"
+      forward_to      = [prometheus.relabel.etcd.receiver]
+
+      tls_config {
+        ca_file   = "/host/root/var/lib/rancher/rke2/server/tls/etcd/server-ca.crt"
+        cert_file = "/host/root/var/lib/rancher/rke2/server/tls/etcd/server-client.crt"
+        key_file  = "/host/root/var/lib/rancher/rke2/server/tls/etcd/server-client.key"
+      }
     }
 
     // --- WKE application metrics -> the Hetzner Prometheus ---

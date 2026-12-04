@@ -94,6 +94,11 @@ spec:
               mountPath: /host/root
               readOnly: true
               mountPropagation: HostToContainer
+            # node_exporter's systemd collector reads the host's systemd runtime
+            # (enable_collectors + systemd {} in configmap-alloy.yaml).
+            - name: systemd
+              mountPath: /run/systemd
+              readOnly: true
           livenessProbe:
             httpGet:
               path: /-/healthy
@@ -155,6 +160,10 @@ spec:
         - name: root
           hostPath:
             path: /
+        - name: systemd
+          hostPath:
+            path: /run/systemd
+            type: Directory
       tolerations:
         - effect: NoSchedule
           operator: Exists
